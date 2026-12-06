@@ -1,3 +1,4 @@
+import { firefox } from 'playwright';
 import { chromium } from 'playwright-extra';
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
 
@@ -154,6 +155,62 @@ export async function createStealthContext(browser, cookies = [], proxyOverride 
         }
       }
       console.warn(`[browser] Loaded ${applied}/${cleanCookies.length} cookies after individual fallback.`);
+    }
+  }
+
+  return context;
+}
+
+/**
+ * Launches Playwright Firefox strictly routed through the configured proxy
+ * (matches Firefox TLS JA3/HTTP2 fingerprint for Firefox-exported cookies).
+ * @param {{ server: string, username?: string, password?: string }} proxy
+ */
+export async function launchFirefoxProxyBrowser(proxy) {
+  if (!proxy || !proxy.server) {
+    throw new Error('Proxy configuration is mandatory before launching Firefox.');
+  }
+
+  return firefox.launch({
+    headless: true,
+    proxy,
+    firefoxUserPrefs: {
+      'media.peerconnection.enabled': false,
+      'dom.webdriver.enabled': false,
+    },
+  });
+}
+
+/**
+ * Creates a localized RU Firefox browser context with normalized cookies.
+ * @param {import('playwright').Browser} ffBrowser
+ * @param {Array<object>} cookies
+ */
+export async function createFirefoxStealthContext(ffBrowser, cookies = []) {
+  const context = await ffBrowser.newContext({
+    locale: 'ru-RU',
+    timezoneId: 'Europe/Moscow',
+    viewport: { width: 1366, height: 768 },
+    extraHTTPHeaders: {
+      'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
+    },
+  });
+
+  const cleanCookies = normalizeCookies(cookies);
+  if (cleanCookies.length > 0) {
+    try {
+      await context.addCookies(cleanCookies);
+    } catch {
+      let applied = 0;
+      for (const cookie of cleanCookies) {
+        try {
+          await context.addCookies([cookie]);
+          applied += 1;
+        } catch {
+          // Skip invalid individual cookie without logging cookie contents
+        }
+      }
+      console.warn(`[browser] Loaded ${applied}/${cleanCookies.length} Firefox cookies after fallback.`);
     }
   }
 

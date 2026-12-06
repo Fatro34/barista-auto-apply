@@ -1,6 +1,12 @@
 import { loadConfig, redactSecrets } from './config.js';
 import { SeenJobsStore } from './storage.js';
-import { launchProxyBrowser, createStealthContext, humanDelay } from './browser.js';
+import {
+  launchProxyBrowser,
+  launchFirefoxProxyBrowser,
+  createStealthContext,
+  createFirefoxStealthContext,
+  humanDelay,
+} from './browser.js';
 import { evaluateJobWithLlm } from './llm.js';
 import { sendTelegramNotification } from './telegram.js';
 import { hhSource, isBaristaTitle } from './sources/hh.js';
@@ -16,9 +22,18 @@ async function processSource(browser, sourceAdapter, cookies, store, config) {
   if (proxyOverride) {
     console.log(`[${sourceAdapter.name}] Routing traffic via dedicated source proxy.`);
   }
-  const context = await createStealthContext(browser, cookies, proxyOverride);
+
+  let dedicatedBrowser = null;
+  let context = null;
 
   try {
+    if (sourceAdapter.engine === 'firefox') {
+      dedicatedBrowser = await launchFirefoxProxyBrowser(proxyOverride || config.proxy);
+      context = await createFirefoxStealthContext(dedicatedBrowser, cookies);
+    } else {
+      context = await createStealthContext(browser, cookies, proxyOverride);
+    }
+
     const page = await context.newPage();
     page.setDefaultTimeout(30000);
 
@@ -94,7 +109,12 @@ async function processSource(browser, sourceAdapter, cookies, store, config) {
     stats.errors += 1;
     console.warn(`[${sourceAdapter.name}] Source run error: ${redactSecrets(err.message)}`);
   } finally {
-    await context.close().catch(() => {});
+    if (context) {
+      await context.close().catch(() => {});
+    }
+    if (dedicatedBrowser) {
+      await dedicatedBrowser.close().catch(() => {});
+    }
   }
 
   console.log(

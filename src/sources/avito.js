@@ -3,6 +3,8 @@ import { isBaristaTitle } from './hh.js';
 
 const HOME_URL = 'https://www.avito.ru/';
 const MOBILE_HOME_URL = 'https://m.avito.ru/';
+const MAKHACHKALA_SEARCH_URL =
+  'https://www.avito.ru/mahachkala/vakansii?q=%D0%B1%D0%B0%D1%80%D0%B8%D1%81%D1%82%D0%B0&s=104';
 
 /**
  * Normalizes an avito.ru vacancy URL.
@@ -26,10 +28,31 @@ function canonicalizeAvitoUrl(href) {
 }
 
 /**
+ * Waits for Avito's Service-Worker / Qrator splash ("Loading https://...") to auto-redirect
+ * before checking page content or anti-bot state.
+ * @param {import('playwright').Page} page
+ */
+async function waitForAvitoSplash(page) {
+  const initialTitle = (await page.title().catch(() => '')).toLowerCase();
+  if (initialTitle.startsWith('loading ') || page.url().includes('#block')) {
+    await page
+      .waitForFunction(
+        () =>
+          !document.title.toLowerCase().startsWith('loading ') &&
+          !window.location.hash.includes('block'),
+        { timeout: 12000 }
+      )
+      .catch(() => {});
+    await humanDelay(1200, 2200);
+  }
+}
+
+/**
  * Checks whether Avito returned an anti-bot or firewall block page.
  * @param {import('playwright').Page} page
  */
 async function isBlocked(page) {
+  await waitForAvitoSplash(page);
   const title = (await page.title().catch(() => '')).toLowerCase();
   const bodySnippet = await page
     .evaluate(() => (document.body?.innerText || '').slice(0, 700).toLowerCase())
@@ -200,6 +223,7 @@ async function performHumanSearch(page) {
 
 export const avitoSource = {
   name: 'avito',
+  engine: 'firefox',
 
   /**
    * Uses dedicated residential AVITO_PROXY_URL when configured, otherwise falls back to default proxy.
@@ -255,7 +279,8 @@ export const avitoSource = {
         return [];
       }
 
-      await humanDelay(3000, 5000);
+      await waitForAvitoSplash(page);
+      await humanDelay(2500, 4000);
       await smoothScroll(page);
 
       if (await isBlocked(page)) {
@@ -270,13 +295,27 @@ export const avitoSource = {
         }
       }
 
-      const searched = await performHumanSearch(page);
-      if (!searched || (await isBlocked(page))) {
-        if (await isBlocked(page)) {
+      // Navigate from warmed-up homepage to Makhachkala barista vacancies sorted by newest (s=104)
+      await page.goto(MAKHACHKALA_SEARCH_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await waitForAvitoSplash(page);
+      await humanDelay(2500, 4200);
+      await smoothScroll(page);
+
+      if (await isBlocked(page)) {
+        const searched = await performHumanSearch(page);
+        if (!searched || (await isBlocked(page))) {
           console.warn('[avito] Anti-bot challenge detected after search; skipping source for this run.');
           return [];
         }
       }
+
+      // Wait for vacancy cards to mount (handles Avito client-side redirect to /vakansii/tag/barista)
+      await page
+        .locator('[data-marker="item"]')
+        .first()
+        .waitFor({ state: 'visible', timeout: 15000 })
+        .catch(() => {});
+      await humanDelay(1000, 1800);
 
       // Extract from DOM (both desktop and mobile markup)
       const domItems = await page.evaluate(() => {
@@ -353,6 +392,7 @@ export const avitoSource = {
    */
   async extractDetails(page, job) {
     await page.goto(job.url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await waitForAvitoSplash(page);
     await humanDelay(2000, 3600);
     await smoothScroll(page);
 
@@ -401,9 +441,14 @@ export const avitoSource = {
       };
     });
 
+    const finalTitle = details.title || job.title;
+    if (!isBaristaTitle(finalTitle)) {
+      return { ...job, title: finalTitle, description: '' };
+    }
+
     return {
       ...job,
-      title: details.title || job.title,
+      title: finalTitle,
       company: details.company || job.company,
       salary: details.salary || job.salary,
       location: details.location || job.location,
@@ -418,6 +463,18 @@ export const avitoSource = {
    * @returns {Promise<'applied' | 'already_applied' | 'manual_required' | 'failed'>}
    */
   async apply(page, coverLetter) {
+    const h1Title = (
+      await page
+        .locator('[data-marker="item-view/title-info"], h1')
+        .first()
+        .textContent()
+        .catch(() => '')
+    ).trim();
+    if (!isBaristaTitle(h1Title)) {
+      console.error('[avito] ERROR: Aborting apply — h1 title does not contain "бариста"/"barista".');
+      return 'aborted_title_mismatch';
+    }
+
     const alreadyApplied = await page
       .getByText(/Вы откликнулись|Отклик отправлен/i)
       .first()
