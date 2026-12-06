@@ -123,7 +123,7 @@ export function loadConfig() {
   const proxy = parseProxyConfig(process.env.PROXY_URL);
   const criteria = loadCriteria();
 
-  const maxJobsRaw = Number.parseInt(process.env.MAX_JOBS_PER_SOURCE || '8', 10);
+  const maxJobsRaw = Number.parseInt(process.env.MAX_JOBS_PER_SOURCE || '12', 10);
   const maxJobsPerSource = Number.isFinite(maxJobsRaw) && maxJobsRaw > 0 ? Math.min(maxJobsRaw, 25) : 8;
 
   const dryRun = String(process.env.DRY_RUN || 'false').toLowerCase() === 'true';

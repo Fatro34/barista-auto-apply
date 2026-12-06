@@ -139,26 +139,74 @@ export const hhSource = {
   },
 
   /**
-   * Attempts to click "Откликнуться", insert cover letter in modal, and submit on hh.ru.
+   * Attempts to click "Откликнуться", select resume if needed, attach cover letter, and submit on hh.ru.
+   * Supports both 1-click instant apply (+ post-apply cover letter modal) and pre-apply resume/letter modal.
    * @param {import('playwright').Page} page
    * @param {string} coverLetter
    * @returns {Promise<'applied' | 'already_applied' | 'questionnaire_required' | 'manual_required' | 'failed'>}
    */
   async apply(page, coverLetter) {
     const confirmedLocator = page
+      .locator('[data-qa="vacancy-response-link-view-topic"], [data-qa="vacancy-response-status"]')
+      .or(page.getByText(/Резюме доставлено|Вы откликнулись|Отклик отправлен|Перейти к отклику/i));
+
+    const attachLetterBtn = page
       .locator(
-        '[data-qa="vacancy-response-link-view-topic"], [data-qa="vacancy-response-status"], a:has-text("Перейти к отклику"), text=Вы откликнулись, text=Резюме доставлено, text=Отклик отправлен, text=Сопроводительное письмо отправлено'
+        '[data-qa="responded-success-attach-cover-letter-text"]:visible, [data-qa="vacancy-response-letter-toggle"]:visible, button:has-text("Приложить сопроводительное"):visible, button:has-text("Добавить сопроводительное"):visible'
       )
       .first();
 
-    if (await confirmedLocator.isVisible().catch(() => false)) {
+    const submitPostApplyCoverLetter = async () => {
+      if (!coverLetter) return false;
+      if (!(await attachLetterBtn.isVisible().catch(() => false))) return false;
+
+      await attachLetterBtn.click();
+      const letterTextarea = page
+        .locator(
+          'textarea[data-qa="vacancy-response-popup-form-letter-input"], textarea[name="text"], textarea[name="letter"], [role="dialog"] textarea'
+        )
+        .first();
+      await letterTextarea.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+
+      if (!(await letterTextarea.isVisible().catch(() => false))) {
+        return false;
+      }
+
+      await letterTextarea.fill(coverLetter);
+      await humanDelay(400, 900);
+
+      const sendLetterBtn = page
+        .locator(
+          'button[data-qa="vacancy-response-letter-submit"]:visible, [data-qa="vacancy-response-submit-popup"]:visible, [role="dialog"] button[type="submit"]:visible, [role="dialog"] button:has-text("Отправить"):visible'
+        )
+        .first();
+
+      if (await sendLetterBtn.isVisible().catch(() => false)) {
+        await sendLetterBtn.click();
+        await page
+          .locator('[data-qa="modal-overlay"], [role="dialog"]')
+          .first()
+          .waitFor({ state: 'hidden', timeout: 6000 })
+          .catch(() => {});
+        await humanDelay(600, 1200);
+        return true;
+      }
+      return false;
+    };
+
+    // Check if vacancy was already responded to earlier
+    if (await confirmedLocator.first().isVisible().catch(() => false)) {
+      if (await submitPostApplyCoverLetter()) {
+        console.log('[hh] Apply outcome: applied (cover letter attached to existing response)');
+        return 'applied';
+      }
       console.log('[hh] Apply outcome: already_applied');
       return 'already_applied';
     }
 
     const applyBtn = page
       .locator(
-        '[data-qa="vacancy-response-link-top"], [data-qa="vacancy-response-link-bottom"], a:has-text("Откликнуться"), button:has-text("Откликнуться")'
+        '[data-qa="vacancy-response-link-top"]:visible, [data-qa="vacancy-response-link-bottom"]:visible, a:has-text("Откликнуться"):visible, button:has-text("Откликнуться"):visible'
       )
       .first();
 
@@ -171,25 +219,29 @@ export const hhSource = {
 
     const modalLocator = page
       .locator(
-        '[data-qa="vacancy-response-popup-form-wrapper"], [data-qa="vacancy-response-popup-wrapper"], [role="dialog"]'
+        '[data-qa="vacancy-response-popup-form-wrapper"], [data-qa="vacancy-response-popup-wrapper"], [data-qa="modal-overlay"], [role="dialog"]'
       )
       .first();
 
-    // Wait for modal, response page navigation, relocation warning, or immediate confirmation
+    const relocationConfirm = page
+      .locator('[data-qa="relocation-warning-confirm"]:visible, button:has-text("Все равно откликнуться"):visible')
+      .first();
+
     await Promise.race([
+      confirmedLocator.first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {}),
       modalLocator.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {}),
-      confirmedLocator.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {}),
+      relocationConfirm.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {}),
       page.waitForURL(/\/(applicant\/vacancy_response|account\/login)/, { timeout: 8000 }).catch(() => {}),
     ]);
     await humanDelay(600, 1200);
 
-    // Handle optional relocation confirmation modal if present
-    const relocationConfirm = page
-      .locator('[data-qa="relocation-warning-confirm"], button:has-text("Все равно откликнуться")')
-      .first();
+    // Handle relocation / other-city warning dialog if shown
     if (await relocationConfirm.isVisible().catch(() => false)) {
       await relocationConfirm.click();
-      await modalLocator.waitFor({ state: 'visible', timeout: 6000 }).catch(() => {});
+      await Promise.race([
+        confirmedLocator.first().waitFor({ state: 'visible', timeout: 6000 }).catch(() => {}),
+        modalLocator.waitFor({ state: 'visible', timeout: 6000 }).catch(() => {}),
+      ]);
       await humanDelay(600, 1200);
     }
 
@@ -199,49 +251,70 @@ export const hhSource = {
       return 'manual_required';
     }
 
-    const modalVisible = await modalLocator.isVisible().catch(() => false);
-    const scope = modalVisible ? modalLocator : page;
-
-    // Detect employer screening questions / tests (excluding resume selection radios)
-    const hasQuestions = await scope
-      .locator(
-        '[data-qa="task-body"], [data-qa="employer-questions"], [data-qa="vacancy-response-questions"], [data-qa*="task-question"] input, [data-qa*="task-question"] textarea, input[name^="task_"], textarea[name^="task_"]'
-      )
-      .first()
-      .isVisible()
-      .catch(() => false);
-
-    if (hasQuestions) {
+    // Detect mandatory employer questionnaire / screening test
+    const questionsLocator = page.locator(
+      '[data-qa="task-body"], [data-qa="employer-questions"], [data-qa*="task-question"] input, [data-qa*="task-question"] textarea, input[name^="task_"], textarea[name^="task_"]'
+    );
+    if (await questionsLocator.first().isVisible().catch(() => false)) {
       console.log('[hh] Apply outcome: questionnaire_required');
       return 'questionnaire_required';
     }
 
-    // Open cover letter input if collapsed behind toggle
-    const letterToggle = scope
-      .locator(
-        '[data-qa="vacancy-response-letter-toggle"], button:has-text("Добавить сопроводительное"), button:has-text("Сопроводительное письмо")'
-      )
-      .first();
-    if (await letterToggle.isVisible().catch(() => false)) {
-      await letterToggle.click();
-      await humanDelay(400, 900);
+    // Flow 1: 1-click instant apply already succeeded — now attach and send cover letter
+    if (await confirmedLocator.first().isVisible().catch(() => false)) {
+      const letterSent = await submitPostApplyCoverLetter();
+      console.log(`[hh] Apply outcome: applied (instant=true, letterSent=${letterSent})`);
+      return 'applied';
     }
 
-    // Wait briefly and fill cover letter textarea if present
+    // Flow 2: Pre-apply modal or /applicant/vacancy_response page
+    const modalVisible = await modalLocator.isVisible().catch(() => false);
+    const scope = modalVisible ? modalLocator : page;
+
+    // Select resume if resume list is displayed (prefer "бариста")
+    const resumeTitles = scope.locator('[data-qa="resume-title"]:visible');
+    const resumeCount = await resumeTitles.count().catch(() => 0);
+    if (resumeCount > 0) {
+      const baristaResume = scope.locator('[data-qa="resume-title"]:visible', { hasText: /бариста/i }).first();
+      if (await baristaResume.isVisible().catch(() => false)) {
+        await baristaResume.click().catch(() => {});
+      } else {
+        const checkedRadio = scope.locator('input[type="radio"]:checked').first();
+        if (!(await checkedRadio.isVisible().catch(() => false))) {
+          await resumeTitles.first().click().catch(() => {});
+        }
+      }
+      await humanDelay(300, 700);
+    }
+
+    // Open cover letter textarea if hidden behind toggle, then fill coverLetter
     const letterInput = scope
       .locator(
-        'textarea[data-qa="vacancy-response-popup-form-letter-input"], textarea[name="letter"], [data-qa="vacancy-response-letter-input"] textarea, textarea'
+        'textarea[data-qa="vacancy-response-popup-form-letter-input"], textarea[name="letter"], textarea[name="text"], [data-qa="vacancy-response-letter-input"] textarea, textarea'
       )
       .first();
-    await letterInput.waitFor({ state: 'visible', timeout: 2500 }).catch(() => {});
+
+    if (!(await letterInput.isVisible().catch(() => false))) {
+      const letterToggle = scope
+        .locator(
+          '[data-qa="vacancy-response-letter-toggle"]:visible, [data-qa="responded-success-attach-cover-letter-text"]:visible, button:has-text("Добавить сопроводительное"):visible, button:has-text("Приложить сопроводительное"):visible, button:has-text("Сопроводительное письмо"):visible'
+        )
+        .first();
+      if (await letterToggle.isVisible().catch(() => false)) {
+        await letterToggle.click();
+        await letterInput.waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+      }
+    }
+
     if (coverLetter && (await letterInput.isVisible().catch(() => false))) {
       await letterInput.fill(coverLetter);
       await humanDelay(400, 900);
     }
 
+    // Click final submit button inside modal / form
     const submitBtn = scope
       .locator(
-        '[data-qa="vacancy-response-submit-popup"], button[data-qa="vacancy-response-letter-submit"], button[type="submit"]:has-text("Откликнуться"), button:has-text("Откликнуться"), button:has-text("Отправить")'
+        '[data-qa="vacancy-response-submit-popup"]:visible, button[data-qa="vacancy-response-letter-submit"]:visible, button[type="submit"]:visible, button:has-text("Откликнуться"):visible, button:has-text("Отправить"):visible'
       )
       .first();
 
@@ -250,35 +323,26 @@ export const hhSource = {
       await submitBtn.click();
       clickedSubmit = true;
       await Promise.race([
-        confirmedLocator.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {}),
+        confirmedLocator.first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {}),
         modalLocator.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {}),
       ]);
       await humanDelay(800, 1500);
     }
 
-    // Re-check if employer questions appeared after clicking submit
-    const questionsAfterSubmit = await page
-      .locator(
-        '[data-qa="task-body"], [data-qa="employer-questions"], [data-qa="vacancy-response-questions"], input[name^="task_"], textarea[name^="task_"]'
-      )
-      .first()
-      .isVisible()
-      .catch(() => false);
-    if (questionsAfterSubmit) {
+    if (await questionsLocator.first().isVisible().catch(() => false)) {
       console.log('[hh] Apply outcome: questionnaire_required (after submit)');
       return 'questionnaire_required';
     }
 
-    const isConfirmed = await confirmedLocator.isVisible().catch(() => false);
-    if (isConfirmed) {
-      console.log('[hh] Apply outcome: applied (confirmed)');
+    if (await confirmedLocator.first().isVisible().catch(() => false)) {
+      console.log('[hh] Apply outcome: applied (confirmed after modal submit)');
       return 'applied';
     }
 
     if (clickedSubmit && modalVisible) {
       const stillOpen = await modalLocator.isVisible().catch(() => false);
       const topBtnGone = !(await page
-        .locator('[data-qa="vacancy-response-link-top"]')
+        .locator('[data-qa="vacancy-response-link-top"]:visible')
         .first()
         .isVisible()
         .catch(() => false));
