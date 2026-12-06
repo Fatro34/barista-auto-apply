@@ -150,7 +150,7 @@ export async function evaluateJobWithLlm(job, criteria, llmConfig) {
     `Зарплата: ${job.salary || 'Не указана'}`,
     `Локация: ${job.location || 'Не указана'}`,
     'Описание:',
-    String(job.description || '').slice(0, 4500),
+    String(job.description || '').slice(0, 6500),
   ].join('\n');
 
   const isNativeGemini =

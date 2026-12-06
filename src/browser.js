@@ -30,6 +30,8 @@ export function normalizeCookies(rawCookies) {
       continue;
     }
 
+    // Explicitly retain only Playwright-supported fields (strips Firefox fields like
+    // firstPartyDomain, partitionKey, storeId, hostOnly, session).
     const cookie = {
       name: String(item.name),
       value: item.value,
@@ -49,7 +51,7 @@ export function normalizeCookies(rawCookies) {
       cookie.expires = Math.floor(rawExpires);
     }
 
-    const rawSameSite = String(item.sameSite || '').toLowerCase();
+    const rawSameSite = typeof item.sameSite === 'string' ? item.sameSite.trim().toLowerCase() : '';
     if (rawSameSite === 'strict') {
       cookie.sameSite = 'Strict';
     } else if (rawSameSite === 'lax') {
@@ -58,6 +60,7 @@ export function normalizeCookies(rawCookies) {
       cookie.sameSite = 'None';
       cookie.secure = true;
     }
+    // null or empty sameSite is omitted intentionally
 
     normalized.push(cookie);
   }
@@ -110,7 +113,16 @@ export async function createStealthContext(browser, cookies = []) {
     try {
       await context.addCookies(cleanCookies);
     } catch {
-      console.warn('[browser] Some cookies could not be applied due to invalid fields.');
+      let applied = 0;
+      for (const cookie of cleanCookies) {
+        try {
+          await context.addCookies([cookie]);
+          applied += 1;
+        } catch {
+          // Skip invalid individual cookie without logging cookie contents
+        }
+      }
+      console.warn(`[browser] Loaded ${applied}/${cleanCookies.length} cookies after individual fallback.`);
     }
   }
 

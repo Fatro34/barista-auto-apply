@@ -1,7 +1,8 @@
 import { humanDelay } from '../browser.js';
 
+// Search strictly by keyword "бариста" in Makhachkala (area=29), sorted by publication time, without schedule/experience/salary filters.
 const SEARCH_URL =
-  'https://hh.ru/search/vacancy?text=%D0%B1%D0%B0%D1%80%D0%B8%D1%81%D1%82%D0%B0&order_by=publication_time';
+  'https://makhachkala.hh.ru/search/vacancy?text=%D0%B1%D0%B0%D1%80%D0%B8%D1%81%D1%82%D0%B0&area=29&order_by=publication_time';
 
 /**
  * Normalizes an hh.ru vacancy URL to its canonical form without query params.
@@ -10,13 +11,13 @@ const SEARCH_URL =
  */
 function canonicalizeHhUrl(href) {
   try {
-    const parsed = new URL(href, 'https://hh.ru');
+    const parsed = new URL(href, 'https://makhachkala.hh.ru');
     const match = parsed.pathname.match(/\/vacancy\/(\d+)/);
     if (!match) return null;
     const numId = match[1];
     return {
       id: `hh:${numId}`,
-      url: `https://hh.ru/vacancy/${numId}`,
+      url: `https://makhachkala.hh.ru/vacancy/${numId}`,
     };
   } catch {
     return null;
@@ -27,7 +28,7 @@ export const hhSource = {
   name: 'hh',
 
   /**
-   * Collects recent barista vacancies from hh.ru search results.
+   * Collects recent barista vacancies in Makhachkala from hh.ru search results.
    * @param {import('playwright').Page} page
    * @param {number} limit
    */
@@ -83,7 +84,7 @@ export const hhSource = {
   },
 
   /**
-   * Loads the vacancy page and extracts full details.
+   * Loads the vacancy page and extracts full card metadata, address, schedule, and description.
    * @param {import('playwright').Page} page
    * @param {object} job
    */
@@ -92,19 +93,38 @@ export const hhSource = {
     await humanDelay(1200, 2500);
 
     const details = await page.evaluate(() => {
-      const titleEl = document.querySelector('[data-qa="vacancy-title"], h1');
-      const companyEl = document.querySelector('[data-qa="vacancy-company-name"]');
-      const salaryEl = document.querySelector('[data-qa="vacancy-salary"]');
-      const locationEl = document.querySelector('[data-qa="vacancy-view-raw-address"], [data-qa="vacancy-view-location"]');
-      const descEl = document.querySelector('[data-qa="vacancy-description"]');
+      const textOf = (sel) => {
+        const el = document.querySelector(sel);
+        return el ? el.innerText.trim() : '';
+      };
 
-      const bodyText = (document.body?.innerText || '').trim();
+      const title = textOf('[data-qa="vacancy-title"], h1');
+      const company = textOf('[data-qa="vacancy-company-name"]');
+      const salary = textOf('[data-qa="vacancy-salary"]');
+      const location = textOf(
+        '[data-qa="vacancy-view-raw-address"], [data-qa="vacancy-view-location"], [data-qa="vacancy-serp__vacancy-address"]'
+      );
+
+      // Collect schedule, working hours, employment format, and full description
+      const infoBlocks = [
+        textOf('[data-qa="vacancy-view-employment-mode"]'),
+        textOf('[data-qa="vacancy-working-hours"]'),
+        textOf('[data-qa="work-schedule-by-days-text"]'),
+        textOf('[data-qa="working-hours-text"]'),
+        textOf('[data-qa="vacancy-view-experience"]'),
+        location ? `Адрес: ${location}` : '',
+        textOf('[data-qa="vacancy-description"]'),
+      ].filter(Boolean);
+
+      const combined = infoBlocks.join('\n\n').trim();
+      const fallbackText = (document.querySelector('main')?.innerText || document.body?.innerText || '').trim();
+
       return {
-        title: titleEl ? titleEl.textContent.trim() : '',
-        company: companyEl ? companyEl.textContent.trim() : '',
-        salary: salaryEl ? salaryEl.textContent.trim() : '',
-        location: locationEl ? locationEl.textContent.trim() : '',
-        description: descEl ? descEl.innerText.trim() : bodyText.slice(0, 4000),
+        title,
+        company,
+        salary,
+        location,
+        description: combined || fallbackText.slice(0, 6000),
       };
     });
 

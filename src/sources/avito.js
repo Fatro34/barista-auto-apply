@@ -1,6 +1,7 @@
 import { humanDelay } from '../browser.js';
 
-const SEARCH_URL = 'https://www.avito.ru/all/vakansii?q=%D0%B1%D0%B0%D1%80%D0%B8%D1%81%D1%82%D0%B0&s=104';
+// Search strictly by keyword "бариста" in Makhachkala, sorted by date (s=104), without schedule/experience/salary filters.
+const SEARCH_URL = 'https://www.avito.ru/mahachkala/vakansii?q=%D0%B1%D0%B0%D1%80%D0%B8%D1%81%D1%82%D0%B0&s=104';
 
 /**
  * Normalizes an avito.ru vacancy URL.
@@ -45,7 +46,7 @@ export const avitoSource = {
   name: 'avito',
 
   /**
-   * Collects recent barista vacancies from avito.ru.
+   * Collects recent barista vacancies in Makhachkala from avito.ru.
    * @param {import('playwright').Page} page
    * @param {number} limit
    */
@@ -102,7 +103,7 @@ export const avitoSource = {
   },
 
   /**
-   * Loads an Avito vacancy page and extracts full details.
+   * Loads an Avito vacancy page and extracts full details including parameters, address, and description.
    * @param {import('playwright').Page} page
    * @param {object} job
    */
@@ -115,19 +116,35 @@ export const avitoSource = {
     }
 
     const details = await page.evaluate(() => {
-      const titleEl = document.querySelector('[data-marker="item-view/title-info"], h1');
-      const salaryEl = document.querySelector('[data-marker="item-view/item-price"]');
-      const companyEl = document.querySelector('[data-marker="seller-info/name"]');
-      const locationEl = document.querySelector('[itemprop="address"], [class*="style-item-address"]');
-      const descEl = document.querySelector('[data-marker="item-view/item-description"]');
+      const textOf = (sel) => {
+        const el = document.querySelector(sel);
+        return el ? el.innerText.trim() : '';
+      };
 
-      const bodyText = (document.body?.innerText || '').trim();
+      const title = textOf('[data-marker="item-view/title-info"], h1');
+      const salary = textOf('[data-marker="item-view/item-price"]');
+      const company = textOf('[data-marker="seller-info/name"]');
+      const location = textOf(
+        '[itemprop="address"], [class*="style-item-address"], [data-marker="delivery/location"], #item-address'
+      );
+      const params = textOf('[data-marker="item-view/item-params"]');
+      const desc = textOf('[data-marker="item-view/item-description"]');
+
+      const infoBlocks = [
+        location ? `Адрес: ${location}` : '',
+        params ? `Параметры вакансии:\n${params}` : '',
+        desc ? `Описание:\n${desc}` : '',
+      ].filter(Boolean);
+
+      const combined = infoBlocks.join('\n\n').trim();
+      const fallbackText = (document.querySelector('main')?.innerText || document.body?.innerText || '').trim();
+
       return {
-        title: titleEl ? titleEl.textContent.trim() : '',
-        company: companyEl ? companyEl.textContent.trim() : '',
-        salary: salaryEl ? salaryEl.textContent.trim() : '',
-        location: locationEl ? locationEl.textContent.trim() : '',
-        description: descEl ? descEl.innerText.trim() : bodyText.slice(0, 4000),
+        title,
+        company,
+        salary,
+        location,
+        description: combined || fallbackText.slice(0, 6000),
       };
     });
 
