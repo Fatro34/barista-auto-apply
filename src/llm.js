@@ -4,12 +4,12 @@ const SYSTEM_PROMPT = `Ты — помощник соискателя на по�
 Твоя задача: оценить описание вакансии строго по критериям из criteria.md и вернуть ТОЛЬКО валидный JSON-объект без markdown-обёрток и пояснений вне JSON.
 
 Формат ответа (строго):
-{"match": boolean, "reason": "кратко почему на русском (до 150 символов)", "cover_letter": "короткое сопроводительное письмо от первого лица на русском (2-4 предложения, без выдуманных ФИО/телефонов/ссылок; пустая строка если match=false)"}`;
+{"match": boolean, "schedules": "конкретное перечисление всех графиков и часов работы из описания или 'Не указаны в описании'", "reason": "кратко почему на русском (до 150 символов)", "cover_letter": "короткое сопроводительное письмо от первого лица на русском (2-3 предложения, без выдуманных ФИО/телефонов/ссылок; пустая строка если match=false)"}`;
 
 /**
  * Extracts and validates the strict JSON response from LLM output.
  * @param {string} rawText
- * @returns {{ match: boolean, reason: string, cover_letter: string }}
+ * @returns {{ match: boolean, schedules: string, reason: string, cover_letter: string }}
  */
 function parseLlmJson(rawText) {
   const cleaned = String(rawText || '')
@@ -27,8 +27,14 @@ function parseLlmJson(rawText) {
     throw new Error('LLM JSON missing boolean "match" field');
   }
 
+  const schedules =
+    typeof data.schedules === 'string' && data.schedules.trim()
+      ? data.schedules.trim().slice(0, 300)
+      : 'Не указаны в описании';
+
   return {
     match: data.match,
+    schedules,
     reason: typeof data.reason === 'string' ? data.reason.trim().slice(0, 300) : '',
     cover_letter: data.match && typeof data.cover_letter === 'string' ? data.cover_letter.trim().slice(0, 800) : '',
   };
@@ -132,7 +138,7 @@ async function callNativeGemini(llmConfig, userPrompt) {
  * @param {object} job
  * @param {string} criteria
  * @param {{ baseUrl: string, apiKey: string, model: string }} llmConfig
- * @returns {Promise<{ match: boolean, reason: string, cover_letter: string }>}
+ * @returns {Promise<{ match: boolean, schedules: string, reason: string, cover_letter: string }>}
  */
 export async function evaluateJobWithLlm(job, criteria, llmConfig) {
   if (!llmConfig.baseUrl || !llmConfig.apiKey || !llmConfig.model) {

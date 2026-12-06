@@ -139,83 +139,156 @@ export const hhSource = {
   },
 
   /**
-   * Attempts to click "Откликнуться" and submit cover letter on hh.ru.
+   * Attempts to click "Откликнуться", insert cover letter in modal, and submit on hh.ru.
    * @param {import('playwright').Page} page
    * @param {string} coverLetter
-   * @returns {Promise<'applied' | 'already_applied' | 'manual_required' | 'failed'>}
+   * @returns {Promise<'applied' | 'already_applied' | 'questionnaire_required' | 'manual_required' | 'failed'>}
    */
   async apply(page, coverLetter) {
-    const alreadyApplied = await page
-      .locator('[data-qa="vacancy-response-link-view-topic"], text=Вы откликнулись')
-      .first()
-      .isVisible()
-      .catch(() => false);
-    if (alreadyApplied) {
+    const confirmedLocator = page
+      .locator(
+        '[data-qa="vacancy-response-link-view-topic"], [data-qa="vacancy-response-status"], a:has-text("Перейти к отклику"), text=Вы откликнулись, text=Резюме доставлено, text=Отклик отправлен, text=Сопроводительное письмо отправлено'
+      )
+      .first();
+
+    if (await confirmedLocator.isVisible().catch(() => false)) {
+      console.log('[hh] Apply outcome: already_applied');
       return 'already_applied';
     }
 
     const applyBtn = page
-      .locator('[data-qa="vacancy-response-link-top"], [data-qa="vacancy-response-link-bottom"], a:has-text("Откликнуться"), button:has-text("Откликнуться")')
+      .locator(
+        '[data-qa="vacancy-response-link-top"], [data-qa="vacancy-response-link-bottom"], a:has-text("Откликнуться"), button:has-text("Откликнуться")'
+      )
       .first();
 
     if (!(await applyBtn.isVisible().catch(() => false))) {
+      console.log('[hh] Apply outcome: manual_required (apply button not visible)');
       return 'manual_required';
     }
 
     await applyBtn.click();
-    await humanDelay(1500, 2500);
 
-    // If redirected to login or external site
+    const modalLocator = page
+      .locator(
+        '[data-qa="vacancy-response-popup-form-wrapper"], [data-qa="vacancy-response-popup-wrapper"], [role="dialog"]'
+      )
+      .first();
+
+    // Wait for modal, response page navigation, relocation warning, or immediate confirmation
+    await Promise.race([
+      modalLocator.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {}),
+      confirmedLocator.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {}),
+      page.waitForURL(/\/(applicant\/vacancy_response|account\/login)/, { timeout: 8000 }).catch(() => {}),
+    ]);
+    await humanDelay(600, 1200);
+
+    // Handle optional relocation confirmation modal if present
+    const relocationConfirm = page
+      .locator('[data-qa="relocation-warning-confirm"], button:has-text("Все равно откликнуться")')
+      .first();
+    if (await relocationConfirm.isVisible().catch(() => false)) {
+      await relocationConfirm.click();
+      await modalLocator.waitFor({ state: 'visible', timeout: 6000 }).catch(() => {});
+      await humanDelay(600, 1200);
+    }
+
     const currentUrl = page.url();
     if (currentUrl.includes('/account/login') || !currentUrl.includes('hh.ru')) {
+      console.log('[hh] Apply outcome: manual_required (auth or external redirect)');
       return 'manual_required';
     }
 
-    // Check if employer requires custom test questions before applying
-    const hasQuestions = await page
-      .locator('[data-qa="task-body"]')
+    const modalVisible = await modalLocator.isVisible().catch(() => false);
+    const scope = modalVisible ? modalLocator : page;
+
+    // Detect employer screening questions / tests (excluding resume selection radios)
+    const hasQuestions = await scope
+      .locator(
+        '[data-qa="task-body"], [data-qa="employer-questions"], [data-qa="vacancy-response-questions"], [data-qa*="task-question"] input, [data-qa*="task-question"] textarea, input[name^="task_"], textarea[name^="task_"]'
+      )
       .first()
       .isVisible()
       .catch(() => false);
+
     if (hasQuestions) {
-      return 'manual_required';
+      console.log('[hh] Apply outcome: questionnaire_required');
+      return 'questionnaire_required';
     }
 
-    // Expand cover letter toggle if present
-    const letterToggle = page.locator('[data-qa="vacancy-response-letter-toggle"]').first();
+    // Open cover letter input if collapsed behind toggle
+    const letterToggle = scope
+      .locator(
+        '[data-qa="vacancy-response-letter-toggle"], button:has-text("Добавить сопроводительное"), button:has-text("Сопроводительное письмо")'
+      )
+      .first();
     if (await letterToggle.isVisible().catch(() => false)) {
       await letterToggle.click();
       await humanDelay(400, 900);
     }
 
-    // Fill cover letter textarea if available
-    const letterInput = page
+    // Wait briefly and fill cover letter textarea if present
+    const letterInput = scope
       .locator(
         'textarea[data-qa="vacancy-response-popup-form-letter-input"], textarea[name="letter"], [data-qa="vacancy-response-letter-input"] textarea, textarea'
       )
       .first();
+    await letterInput.waitFor({ state: 'visible', timeout: 2500 }).catch(() => {});
     if (coverLetter && (await letterInput.isVisible().catch(() => false))) {
       await letterInput.fill(coverLetter);
-      await humanDelay(500, 1000);
+      await humanDelay(400, 900);
     }
 
-    const submitBtn = page
+    const submitBtn = scope
       .locator(
-        '[data-qa="vacancy-response-submit-popup"], button[data-qa="vacancy-response-letter-submit"], button[type="submit"]:has-text("Откликнуться"), button:has-text("Отправить")'
+        '[data-qa="vacancy-response-submit-popup"], button[data-qa="vacancy-response-letter-submit"], button[type="submit"]:has-text("Откликнуться"), button:has-text("Откликнуться"), button:has-text("Отправить")'
       )
       .first();
 
+    let clickedSubmit = false;
     if (await submitBtn.isVisible().catch(() => false)) {
       await submitBtn.click();
-      await humanDelay(1500, 2500);
+      clickedSubmit = true;
+      await Promise.race([
+        confirmedLocator.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {}),
+        modalLocator.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {}),
+      ]);
+      await humanDelay(800, 1500);
     }
 
-    const confirmed = await page
-      .locator('text=Резюме доставлено, text=Вы откликнулись, text=Отклик отправлен, [data-qa="vacancy-response-link-view-topic"]')
+    // Re-check if employer questions appeared after clicking submit
+    const questionsAfterSubmit = await page
+      .locator(
+        '[data-qa="task-body"], [data-qa="employer-questions"], [data-qa="vacancy-response-questions"], input[name^="task_"], textarea[name^="task_"]'
+      )
       .first()
       .isVisible()
       .catch(() => false);
+    if (questionsAfterSubmit) {
+      console.log('[hh] Apply outcome: questionnaire_required (after submit)');
+      return 'questionnaire_required';
+    }
 
-    return confirmed ? 'applied' : 'manual_required';
+    const isConfirmed = await confirmedLocator.isVisible().catch(() => false);
+    if (isConfirmed) {
+      console.log('[hh] Apply outcome: applied (confirmed)');
+      return 'applied';
+    }
+
+    if (clickedSubmit && modalVisible) {
+      const stillOpen = await modalLocator.isVisible().catch(() => false);
+      const topBtnGone = !(await page
+        .locator('[data-qa="vacancy-response-link-top"]')
+        .first()
+        .isVisible()
+        .catch(() => false));
+      if (!stillOpen && topBtnGone) {
+        console.log('[hh] Apply outcome: applied (modal closed)');
+        return 'applied';
+      }
+    }
+
+    console.log(`[hh] Apply outcome: manual_required (modal=${modalVisible}, submitted=${clickedSubmit})`);
+    return 'manual_required';
   },
 };

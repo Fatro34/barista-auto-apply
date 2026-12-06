@@ -14,7 +14,8 @@ function escapeHtml(text) {
 
 const STATUS_LABELS = {
   applied: 'Отклик отправлен автоматически',
-  manual_required: 'Требуется ручной отклик (форма/анкета/авторизация)',
+  questionnaire_required: 'Требуется ручной отклик (анкета работодателя)',
+  manual_required: 'Требуется ручной отклик',
   dry_run: 'DRY RUN (подходит, отклик не отправлялся)',
   already_applied: 'Отклик уже был отправлен ранее',
   failed: 'Не удалось отправить автоматически',
@@ -25,7 +26,7 @@ const STATUS_LABELS = {
  * Never logs message content, cover letters, or tokens to CI stdout.
  * @param {{ botToken: string, chatId: string }} tgConfig
  * @param {object} job
- * @param {{ match: boolean, reason: string, cover_letter: string }} evaluation
+ * @param {{ match: boolean, schedules?: string, reason: string, cover_letter: string }} evaluation
  * @param {string} applyStatus
  */
 export async function sendTelegramNotification(tgConfig, job, evaluation, applyStatus) {
@@ -34,6 +35,7 @@ export async function sendTelegramNotification(tgConfig, job, evaluation, applyS
   }
 
   const statusText = STATUS_LABELS[applyStatus] || applyStatus;
+  const schedulesText = evaluation.schedules || 'Не указаны в описании';
   const lines = [
     `<b>Подходящая вакансия (${escapeHtml(job.source)})</b>`,
     `<b>Вакансия:</b> ${escapeHtml(job.title || 'Бариста')}`,
@@ -41,10 +43,8 @@ export async function sendTelegramNotification(tgConfig, job, evaluation, applyS
     job.salary ? `<b>Зарплата:</b> ${escapeHtml(job.salary)}` : null,
     job.location ? `<b>Локация:</b> ${escapeHtml(job.location)}` : null,
     `<b>Статус:</b> ${escapeHtml(statusText)}`,
+    `<b>Графики в описании:</b> ${escapeHtml(schedulesText)}`,
     evaluation.reason ? `<b>Почему подходит:</b> ${escapeHtml(evaluation.reason)}` : null,
-    evaluation.cover_letter
-      ? `\n<b>Сопроводительное:</b>\n<i>${escapeHtml(evaluation.cover_letter)}</i>`
-      : null,
     `\n<a href="${escapeHtml(job.url)}">Открыть вакансию</a>`,
   ]
     .filter(Boolean)

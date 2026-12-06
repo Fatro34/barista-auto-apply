@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: '*/30 * * * *'
   workflow_dispatch:
+    inputs:
+      reset_cache:
+        description: 'Reset seen_jobs.json for this run'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: barista-job-parser
@@ -54,6 +60,12 @@ jobs:
           key: seen-jobs-${{ github.run_id }}
           restore-keys: |
             seen-jobs-
+
+      - name: Reset seen_jobs.json if requested
+        if: github.event_name == 'workflow_dispatch' && inputs.reset_cache == true
+        run: |
+          rm -f seen_jobs.json
+          echo "seen_jobs.json reset for fresh evaluation"
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
