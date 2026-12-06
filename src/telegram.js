@@ -13,7 +13,7 @@ function escapeHtml(text) {
 }
 
 const STATUS_LABELS = {
-  applied: 'Отклик отправлен автоматически',
+  applied: 'Отклик отправлен (с сопроводительным письмом)',
   questionnaire_required: 'Требуется ручной отклик (анкета работодателя)',
   manual_required: 'Требуется ручной отклик',
   dry_run: 'DRY RUN (подходит, отклик не отправлялся)',

@@ -156,7 +156,7 @@ export const rabotaSource = {
    */
   async apply(page, coverLetter) {
     const alreadyApplied = await page
-      .locator('text=Вы уже откликнулись, text=Отклик отправлен')
+      .getByText(/Вы уже откликнулись|Отклик отправлен/i)
       .first()
       .isVisible()
       .catch(() => false);
@@ -204,7 +204,7 @@ export const rabotaSource = {
     }
 
     const confirmed = await page
-      .locator('text=Отклик отправлен, text=Вы уже откликнулись, text=Резюме отправлено')
+      .getByText(/Отклик отправлен|Вы уже откликнулись|Резюме отправлено/i)
       .first()
       .isVisible()
       .catch(() => false);

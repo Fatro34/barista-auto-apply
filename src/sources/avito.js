@@ -393,7 +393,7 @@ export const avitoSource = {
    */
   async apply(page, coverLetter) {
     const alreadyApplied = await page
-      .locator('text=Вы откликнулись, text=Отклик отправлен')
+      .getByText(/Вы откликнулись|Отклик отправлен/i)
       .first()
       .isVisible()
       .catch(() => false);
@@ -414,7 +414,8 @@ export const avitoSource = {
 
     // Check if login modal appeared
     const loginVisible = await page
-      .locator('[data-marker="login-form"], input[name="login"], text=Вход и регистрация')
+      .locator('[data-marker="login-form"], input[name="login"]')
+      .or(page.getByText(/Вход и регистрация/i))
       .first()
       .isVisible()
       .catch(() => false);
@@ -443,7 +444,7 @@ export const avitoSource = {
     }
 
     const confirmed = await page
-      .locator('text=Отклик отправлен, text=Вы откликнулись, text=Сообщение отправлено')
+      .getByText(/Отклик отправлен|Вы откликнулись|Сообщение отправлено/i)
       .first()
       .isVisible()
       .catch(() => false);
