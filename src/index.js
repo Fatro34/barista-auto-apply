@@ -3,7 +3,7 @@ import { SeenJobsStore } from './storage.js';
 import { launchProxyBrowser, createStealthContext, humanDelay } from './browser.js';
 import { evaluateJobWithLlm } from './llm.js';
 import { sendTelegramNotification } from './telegram.js';
-import { hhSource } from './sources/hh.js';
+import { hhSource, isBaristaTitle } from './sources/hh.js';
 import { avitoSource } from './sources/avito.js';
 import { rabotaSource } from './sources/rabota.js';
 
@@ -32,8 +32,17 @@ async function processSource(browser, sourceAdapter, cookies, store, config) {
     );
 
     for (const basicJob of freshJobs) {
+      if (!isBaristaTitle(basicJob.title)) {
+        store.mark(basicJob.id, { source: basicJob.source, matched: false, applied: 'non_barista_title' });
+        continue;
+      }
+
       try {
         const job = await sourceAdapter.extractDetails(page, basicJob);
+        if (!isBaristaTitle(job.title)) {
+          store.mark(job.id, { source: job.source, matched: false, applied: 'non_barista_title' });
+          continue;
+        }
         if (!job.description || job.description.length < 30) {
           store.mark(job.id, { source: job.source, matched: false, applied: 'empty_description' });
           continue;
@@ -57,6 +66,11 @@ async function processSource(browser, sourceAdapter, cookies, store, config) {
           } else {
             applyStatus = await sourceAdapter.apply(page, evaluation.cover_letter);
           }
+        }
+
+        if (applyStatus === 'aborted_title_mismatch') {
+          store.mark(job.id, { source: job.source, matched: false, applied: applyStatus });
+          continue;
         }
 
         if (applyStatus === 'applied') {

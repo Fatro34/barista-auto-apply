@@ -1,4 +1,5 @@
 import { humanDelay } from '../browser.js';
+import { isBaristaTitle } from './hh.js';
 
 const HOME_URL = 'https://www.avito.ru/';
 const MOBILE_HOME_URL = 'https://m.avito.ru/';
@@ -293,6 +294,7 @@ export const avitoSource = {
 
       for (const item of domItems) {
         if (!item.href.includes('/vakansii/')) continue;
+        if (!isBaristaTitle(item.title)) continue;
         const canon = canonicalizeAvitoUrl(item.href);
         if (!canon || merged.has(canon.id)) continue;
         const apiMatch = interceptedJobs.get(canon.id);
@@ -309,7 +311,7 @@ export const avitoSource = {
       }
 
       for (const [id, apiJob] of interceptedJobs.entries()) {
-        if (!merged.has(id)) {
+        if (!merged.has(id) && isBaristaTitle(apiJob.title)) {
           merged.set(id, apiJob);
         }
       }

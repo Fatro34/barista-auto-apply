@@ -1,13 +1,23 @@
 import { humanDelay } from '../browser.js';
 
-// Search strictly by keyword "бариста" in Makhachkala (area=29), sorted by publication time, without schedule/experience/salary filters.
+// Search strictly by keyword "бариста" in vacancy title (search_field=name) in Makhachkala (area=29), sorted by publication time.
 const SEARCH_URL =
-  'https://makhachkala.hh.ru/search/vacancy?text=%D0%B1%D0%B0%D1%80%D0%B8%D1%81%D1%82%D0%B0&area=29&order_by=publication_time';
+  'https://makhachkala.hh.ru/search/vacancy?text=%D0%B1%D0%B0%D1%80%D0%B8%D1%81%D1%82%D0%B0&search_field=name&area=29&order_by=publication_time';
+
+/**
+ * Hard title pre-filter: returns true ONLY if title explicitly contains "бариста" or "barista".
+ * @param {string | undefined | null} title
+ * @returns {boolean}
+ */
+export function isBaristaTitle(title) {
+  const lower = String(title || '').toLowerCase();
+  return lower.includes('бариста') || lower.includes('barista');
+}
 
 /**
  * Normalizes an hh.ru vacancy URL to its canonical form without query params.
  * @param {string} href
- * @returns {{ id: string, url: string } | null}
+ * @returns {{ id: string, numId: string, url: string } | null}
  */
 function canonicalizeHhUrl(href) {
   try {
@@ -17,6 +27,7 @@ function canonicalizeHhUrl(href) {
     const numId = match[1];
     return {
       id: `hh:${numId}`,
+      numId,
       url: `https://makhachkala.hh.ru/vacancy/${numId}`,
     };
   } catch {
@@ -28,7 +39,8 @@ export const hhSource = {
   name: 'hh',
 
   /**
-   * Collects recent barista vacancies in Makhachkala from hh.ru search results.
+   * Collects recent barista vacancies in Makhachkala strictly from the main search results container
+   * ([data-qa="vacancy-serp__results"] -> [data-qa="serp-item__title"]) and applies hard JS title pre-filter.
    * @param {import('playwright').Page} page
    * @param {number} limit
    */
@@ -37,19 +49,28 @@ export const hhSource = {
     await humanDelay(1500, 2800);
 
     const rawItems = await page.evaluate(() => {
-      const results = [];
-      const cards = document.querySelectorAll('[data-qa="vacancy-serp__vacancy"], .vacancy-card--H8LvOiogPll0jZvY');
-      for (const card of cards) {
-        const titleLink =
-          card.querySelector('a[data-qa="serp-item__title"]') ||
-          card.querySelector('a[href*="/vacancy/"]');
-        if (!titleLink) continue;
+      const resultsRoot = document.querySelector('[data-qa="vacancy-serp__results"]');
+      if (!resultsRoot) return [];
 
+      const results = [];
+      const titleLinks = resultsRoot.querySelectorAll('a[data-qa="serp-item__title"]');
+
+      for (const titleLink of titleLinks) {
+        // Ignore any nested recommendation or "other vacancies" blocks if injected inside results
+        if (
+          titleLink.closest(
+            '[data-qa*="recommended"], [data-qa*="similar"], [data-qa*="other-vacancies"]'
+          )
+        ) {
+          continue;
+        }
+
+        const card = titleLink.closest('[data-qa="vacancy-serp__vacancy"]');
         const href = titleLink.getAttribute('href') || '';
         const title = (titleLink.textContent || '').trim();
-        const companyEl = card.querySelector('[data-qa="vacancy-serp__vacancy-employer"]');
-        const salaryEl = card.querySelector('[data-qa="vacancy-serp__vacancy-compensation"]');
-        const addressEl = card.querySelector('[data-qa="vacancy-serp__vacancy-address"]');
+        const companyEl = card?.querySelector('[data-qa="vacancy-serp__vacancy-employer"]');
+        const salaryEl = card?.querySelector('[data-qa="vacancy-serp__vacancy-compensation"]');
+        const addressEl = card?.querySelector('[data-qa="vacancy-serp__vacancy-address"]');
 
         results.push({
           href,
@@ -64,7 +85,15 @@ export const hhSource = {
 
     const seenInPage = new Set();
     const jobs = [];
+    let skippedByTitle = 0;
+
     for (const item of rawItems) {
+      // Hard JS pre-filter BEFORE opening vacancy card or calling LLM
+      if (!isBaristaTitle(item.title)) {
+        skippedByTitle += 1;
+        continue;
+      }
+
       const canon = canonicalizeHhUrl(item.href);
       if (!canon || seenInPage.has(canon.id)) continue;
       seenInPage.add(canon.id);
@@ -78,6 +107,10 @@ export const hhSource = {
         location: item.location,
       });
       if (jobs.length >= limit) break;
+    }
+
+    if (skippedByTitle > 0) {
+      console.log(`[hh] Pre-filter skipped ${skippedByTitle} non-barista search cards.`);
     }
 
     return jobs;
@@ -98,14 +131,13 @@ export const hhSource = {
         return el ? el.innerText.trim() : '';
       };
 
-      const title = textOf('[data-qa="vacancy-title"], h1');
+      const title = textOf('h1[data-qa="vacancy-title"]');
       const company = textOf('[data-qa="vacancy-company-name"]');
       const salary = textOf('[data-qa="vacancy-salary"]');
       const location = textOf(
         '[data-qa="vacancy-view-raw-address"], [data-qa="vacancy-view-location"], [data-qa="vacancy-serp__vacancy-address"]'
       );
 
-      // Collect schedule, working hours, employment format, and full description
       const infoBlocks = [
         textOf('[data-qa="vacancy-view-employment-mode"]'),
         textOf('[data-qa="vacancy-working-hours"]'),
@@ -128,9 +160,19 @@ export const hhSource = {
       };
     });
 
+    const finalTitle = details.title || job.title;
+    if (!isBaristaTitle(finalTitle)) {
+      console.error('[hh] Blocked details extraction: h1[data-qa="vacancy-title"] is not a barista role.');
+      return {
+        ...job,
+        title: finalTitle,
+        description: '',
+      };
+    }
+
     return {
       ...job,
-      title: details.title || job.title,
+      title: finalTitle,
       company: details.company || job.company,
       salary: details.salary || job.salary,
       location: details.location || job.location,
@@ -139,20 +181,43 @@ export const hhSource = {
   },
 
   /**
-   * Attempts to click "Откликнуться", select resume if needed, attach cover letter, and submit on hh.ru.
-   * Supports both 1-click instant apply (+ post-apply cover letter modal) and pre-apply resume/letter modal.
+   * Verifies live h1[data-qa="vacancy-title"] contains "бариста"/"barista" and clicks ONLY
+   * the main card's [data-qa="vacancy-response-link-top"] button matching the current vacancy ID.
    * @param {import('playwright').Page} page
    * @param {string} coverLetter
-   * @returns {Promise<'applied' | 'already_applied' | 'questionnaire_required' | 'manual_required' | 'failed'>}
+   * @returns {Promise<'applied' | 'already_applied' | 'questionnaire_required' | 'manual_required' | 'aborted_title_mismatch' | 'failed'>}
    */
   async apply(page, coverLetter) {
+    // Mandatory Guard 1: verify live h1[data-qa="vacancy-title"] on the open page before doing anything
+    const h1Title = (
+      await page
+        .locator('h1[data-qa="vacancy-title"]')
+        .first()
+        .textContent()
+        .catch(() => '')
+    ).trim();
+
+    if (!isBaristaTitle(h1Title)) {
+      console.error(
+        '[hh] ERROR: Aborting apply — h1[data-qa="vacancy-title"] does not contain "бариста"/"barista".'
+      );
+      return 'aborted_title_mismatch';
+    }
+
+    const urlIdMatch = page.url().match(/\/vacancy\/(\d+)/);
+    const currentVacancyId = urlIdMatch ? urlIdMatch[1] : null;
+    if (!currentVacancyId) {
+      console.error('[hh] ERROR: Aborting apply — current URL is not a valid vacancy page.');
+      return 'failed';
+    }
+
     const confirmedLocator = page
       .locator('[data-qa="vacancy-response-link-view-topic"], [data-qa="vacancy-response-status"]')
       .or(page.getByText(/Резюме доставлено|Вы откликнулись|Отклик отправлен|Перейти к отклику/i));
 
     const attachLetterBtn = page
       .locator(
-        '[data-qa="responded-success-attach-cover-letter-text"]:visible, [data-qa="vacancy-response-letter-toggle"]:visible, button:has-text("Приложить сопроводительное"):visible, button:has-text("Добавить сопроводительное"):visible'
+        '[data-qa="responded-success-attach-cover-letter-text"]:visible, [data-qa="vacancy-response-letter-toggle"]:visible'
       )
       .first();
 
@@ -177,7 +242,7 @@ export const hhSource = {
 
       const sendLetterBtn = page
         .locator(
-          'button[data-qa="vacancy-response-letter-submit"]:visible, [data-qa="vacancy-response-submit-popup"]:visible, [role="dialog"] button[type="submit"]:visible, [role="dialog"] button:has-text("Отправить"):visible'
+          'button[data-qa="vacancy-response-letter-submit"]:visible, [data-qa="vacancy-response-submit-popup"]:visible'
         )
         .first();
 
@@ -194,7 +259,7 @@ export const hhSource = {
       return false;
     };
 
-    // Check if vacancy was already responded to earlier
+    // Check if current vacancy was already responded to earlier
     if (await confirmedLocator.first().isVisible().catch(() => false)) {
       if (await submitPostApplyCoverLetter()) {
         console.log('[hh] Apply outcome: applied (cover letter attached to existing response)');
@@ -204,14 +269,39 @@ export const hhSource = {
       return 'already_applied';
     }
 
-    const applyBtn = page
-      .locator(
-        '[data-qa="vacancy-response-link-top"]:visible, [data-qa="vacancy-response-link-bottom"]:visible, a:has-text("Откликнуться"):visible, button:has-text("Откликнуться"):visible'
-      )
-      .first();
+    // Mandatory Guard 2: select ONLY [data-qa="vacancy-response-link-top"] inside main vacancy header
+    // and verify its href targets currentVacancyId (never similar/recommended vacancies at page bottom!).
+    const topCandidates = page.locator('[data-qa="vacancy-response-link-top"]:visible');
+    const candidateCount = await topCandidates.count().catch(() => 0);
+    let applyBtn = null;
 
-    if (!(await applyBtn.isVisible().catch(() => false))) {
-      console.log('[hh] Apply outcome: manual_required (apply button not visible)');
+    for (let i = 0; i < candidateCount; i++) {
+      const candidate = topCandidates.nth(i);
+      const isValidHeaderBtn = await candidate
+        .evaluate((el, expectedId) => {
+          if (
+            el.closest(
+              '[data-qa="vacancy-serp__vacancy"], [data-qa*="similar"], [data-qa*="recommended"]'
+            )
+          ) {
+            return false;
+          }
+          const href = el.getAttribute('href') || '';
+          if (href && href.includes('vacancyId=') && !href.includes(`vacancyId=${expectedId}`)) {
+            return false;
+          }
+          return true;
+        }, currentVacancyId)
+        .catch(() => false);
+
+      if (isValidHeaderBtn) {
+        applyBtn = candidate;
+        break;
+      }
+    }
+
+    if (!applyBtn) {
+      console.log('[hh] Apply outcome: manual_required (verified header apply button not visible)');
       return 'manual_required';
     }
 
@@ -235,7 +325,6 @@ export const hhSource = {
     ]);
     await humanDelay(600, 1200);
 
-    // Handle relocation / other-city warning dialog if shown
     if (await relocationConfirm.isVisible().catch(() => false)) {
       await relocationConfirm.click();
       await Promise.race([
@@ -251,7 +340,15 @@ export const hhSource = {
       return 'manual_required';
     }
 
-    // Detect mandatory employer questionnaire / screening test
+    // If navigated to /applicant/vacancy_response, verify vacancyId in URL still matches currentVacancyId
+    if (
+      currentUrl.includes('vacancyId=') &&
+      !currentUrl.includes(`vacancyId=${currentVacancyId}`)
+    ) {
+      console.error('[hh] ERROR: Aborting apply — response URL vacancyId mismatch.');
+      return 'failed';
+    }
+
     const questionsLocator = page.locator(
       '[data-qa="task-body"], [data-qa="employer-questions"], [data-qa*="task-question"] input, [data-qa*="task-question"] textarea, input[name^="task_"], textarea[name^="task_"]'
     );
@@ -260,18 +357,22 @@ export const hhSource = {
       return 'questionnaire_required';
     }
 
-    // Flow 1: 1-click instant apply already succeeded — now attach and send cover letter
+    // Flow 1: 1-click instant apply already succeeded — attach and send cover letter
     if (await confirmedLocator.first().isVisible().catch(() => false)) {
       const letterSent = await submitPostApplyCoverLetter();
       console.log(`[hh] Apply outcome: applied (instant=true, letterSent=${letterSent})`);
       return 'applied';
     }
 
-    // Flow 2: Pre-apply modal or /applicant/vacancy_response page
+    // Flow 2: Pre-apply modal or verified /applicant/vacancy_response page
     const modalVisible = await modalLocator.isVisible().catch(() => false);
+    if (!modalVisible && !currentUrl.includes('/applicant/vacancy_response')) {
+      console.log('[hh] Apply outcome: manual_required (no modal or response page opened)');
+      return 'manual_required';
+    }
+
     const scope = modalVisible ? modalLocator : page;
 
-    // Select resume if resume list is displayed (prefer "бариста")
     const resumeTitles = scope.locator('[data-qa="resume-title"]:visible');
     const resumeCount = await resumeTitles.count().catch(() => 0);
     if (resumeCount > 0) {
@@ -287,7 +388,6 @@ export const hhSource = {
       await humanDelay(300, 700);
     }
 
-    // Open cover letter textarea if hidden behind toggle, then fill coverLetter
     const letterInput = scope
       .locator(
         'textarea[data-qa="vacancy-response-popup-form-letter-input"], textarea[name="letter"], textarea[name="text"], [data-qa="vacancy-response-letter-input"] textarea, textarea'
@@ -297,7 +397,7 @@ export const hhSource = {
     if (!(await letterInput.isVisible().catch(() => false))) {
       const letterToggle = scope
         .locator(
-          '[data-qa="vacancy-response-letter-toggle"]:visible, [data-qa="responded-success-attach-cover-letter-text"]:visible, button:has-text("Добавить сопроводительное"):visible, button:has-text("Приложить сопроводительное"):visible, button:has-text("Сопроводительное письмо"):visible'
+          '[data-qa="vacancy-response-letter-toggle"]:visible, [data-qa="responded-success-attach-cover-letter-text"]:visible'
         )
         .first();
       if (await letterToggle.isVisible().catch(() => false)) {
@@ -311,10 +411,10 @@ export const hhSource = {
       await humanDelay(400, 900);
     }
 
-    // Click final submit button inside modal / form
+    // Scoped strictly to modal / response form — never generic page-wide "Откликнуться" links
     const submitBtn = scope
       .locator(
-        '[data-qa="vacancy-response-submit-popup"]:visible, button[data-qa="vacancy-response-letter-submit"]:visible, button[type="submit"]:visible, button:has-text("Откликнуться"):visible, button:has-text("Отправить"):visible'
+        '[data-qa="vacancy-response-submit-popup"]:visible, button[data-qa="vacancy-response-letter-submit"]:visible, button[type="submit"]:visible'
       )
       .first();
 

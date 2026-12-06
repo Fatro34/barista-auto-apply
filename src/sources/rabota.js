@@ -1,4 +1,5 @@
 import { humanDelay } from '../browser.js';
+import { isBaristaTitle } from './hh.js';
 
 // Search strictly by keyword "бариста" in Makhachkala, sorted by date, without schedule/experience/salary filters.
 const SEARCH_URL = 'https://mahachkala.rabota.ru/vacancy/?query=%D0%B1%D0%B0%D1%80%D0%B8%D1%81%D1%82%D0%B0&sort=date';
@@ -78,6 +79,7 @@ export const rabotaSource = {
     const seenInPage = new Set();
     const jobs = [];
     for (const item of rawItems) {
+      if (!isBaristaTitle(item.title)) continue;
       const canon = canonicalizeRabotaUrl(item.href);
       if (!canon || seenInPage.has(canon.id)) continue;
       seenInPage.add(canon.id);
