@@ -1,0 +1,75 @@
+name: Barista Job Parser
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: barista-job-parser
+  cancel-in-progress: false
+
+jobs:
+  parse-and-apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Mask sensitive proxy components
+        env:
+          PROXY_URL: ${{ secrets.PROXY_URL }}
+        run: |
+          node -e '
+            const raw = process.env.PROXY_URL || "";
+            if (!raw) process.exit(0);
+            try {
+              const u = new URL(raw);
+              const parts = [
+                raw,
+                u.hostname,
+                u.port,
+                u.username ? decodeURIComponent(u.username) : "",
+                u.password ? decodeURIComponent(u.password) : ""
+              ];
+              for (const val of parts) {
+                if (val && val.length >= 2) {
+                  console.log("::add-mask::" + val);
+                }
+              }
+            } catch {}
+          '
+
+      - name: Restore seen jobs cache
+        uses: actions/cache@v4
+        with:
+          path: seen_jobs.json
+          key: seen-jobs-${{ github.run_id }}
+          restore-keys: |
+            seen-jobs-
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run barista parser and auto-apply
+        env:
+          PROXY_URL: ${{ secrets.PROXY_URL }}
+          COOKIES_HH: ${{ secrets.COOKIES_HH }}
+          COOKIES_AVITO: ${{ secrets.COOKIES_AVITO }}
+          COOKIES_RABOTA: ${{ secrets.COOKIES_RABOTA }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: npm start

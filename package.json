@@ -1,0 +1,20 @@
+{
+  "name": "barista-auto-apply",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Autonomous barista job parser with AI filtering, auto-apply, and Telegram notifications",
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "check": "node --check src/index.js src/config.js src/llm.js src/telegram.js src/storage.js src/browser.js src/sources/hh.js src/sources/avito.js src/sources/rabota.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "playwright": "^1.50.0",
+    "playwright-extra": "^4.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

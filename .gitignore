@@ -1,0 +1,37 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+
+# Cookies & Session State
+cookies*.json
+*cookies*.json
+auth*.json
+session*.json
+
+# Local configs, state & logs
+config.local.*
+*.local.json
+seen_jobs.json
+logs/
+*.log
+debug/
+screenshots/
+*.png
+*.html
+
+# Dependencies & Build
+node_modules/
+package-lock.json
+dist/
+build/
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp

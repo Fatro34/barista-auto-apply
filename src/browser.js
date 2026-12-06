@@ -1,0 +1,128 @@
+import { chromium } from 'playwright-extra';
+import StealthPlugin from 'puppeteer-extra-plugin-stealth';
+
+chromium.use(StealthPlugin());
+
+const DEFAULT_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+/**
+ * Normalizes exported browser cookies (EditThisCookie / Cookie-Editor / Playwright)
+ * into Playwright-compatible cookie objects.
+ * @param {Array<object>} rawCookies
+ * @returns {Array<object>}
+ */
+export function normalizeCookies(rawCookies) {
+  if (!Array.isArray(rawCookies) || rawCookies.length === 0) {
+    return [];
+  }
+
+  const normalized = [];
+
+  for (const item of rawCookies) {
+    if (!item || typeof item !== 'object' || !item.name || typeof item.value !== 'string') {
+      continue;
+    }
+
+    const domain = item.domain ? String(item.domain) : undefined;
+    const url = item.url ? String(item.url) : undefined;
+    if (!domain && !url) {
+      continue;
+    }
+
+    const cookie = {
+      name: String(item.name),
+      value: item.value,
+      path: item.path ? String(item.path) : '/',
+      httpOnly: Boolean(item.httpOnly),
+      secure: Boolean(item.secure),
+    };
+
+    if (url) {
+      cookie.url = url;
+    } else {
+      cookie.domain = domain;
+    }
+
+    const rawExpires = item.expires ?? item.expirationDate;
+    if (typeof rawExpires === 'number' && Number.isFinite(rawExpires) && rawExpires > 0) {
+      cookie.expires = Math.floor(rawExpires);
+    }
+
+    const rawSameSite = String(item.sameSite || '').toLowerCase();
+    if (rawSameSite === 'strict') {
+      cookie.sameSite = 'Strict';
+    } else if (rawSameSite === 'lax') {
+      cookie.sameSite = 'Lax';
+    } else if (rawSameSite === 'none' || rawSameSite === 'no_restriction') {
+      cookie.sameSite = 'None';
+      cookie.secure = true;
+    }
+
+    normalized.push(cookie);
+  }
+
+  return normalized;
+}
+
+/**
+ * Launches stealth Chromium strictly routed through the configured proxy.
+ * @param {{ server: string, username?: string, password?: string }} proxy
+ */
+export async function launchProxyBrowser(proxy) {
+  if (!proxy || !proxy.server) {
+    throw new Error('Proxy configuration is mandatory before launching browser.');
+  }
+
+  return chromium.launch({
+    headless: true,
+    proxy,
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-blink-features=AutomationControlled',
+      '--disable-webrtc-encryption',
+      '--enforce-webrtc-ip-permission-check',
+      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    ],
+  });
+}
+
+/**
+ * Creates a localized RU browser context with optional session cookies.
+ * @param {import('playwright').Browser} browser
+ * @param {Array<object>} cookies
+ */
+export async function createStealthContext(browser, cookies = []) {
+  const context = await browser.newContext({
+    locale: 'ru-RU',
+    timezoneId: 'Europe/Moscow',
+    viewport: { width: 1366, height: 768 },
+    userAgent: DEFAULT_USER_AGENT,
+    extraHTTPHeaders: {
+      'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
+    },
+  });
+
+  const cleanCookies = normalizeCookies(cookies);
+  if (cleanCookies.length > 0) {
+    try {
+      await context.addCookies(cleanCookies);
+    } catch {
+      console.warn('[browser] Some cookies could not be applied due to invalid fields.');
+    }
+  }
+
+  return context;
+}
+
+/**
+ * Sleeps for a random duration within [minMs, maxMs].
+ * @param {number} minMs
+ * @param {number} maxMs
+ */
+export function humanDelay(minMs = 1200, maxMs = 2800) {
+  const ms = Math.floor(minMs + Math.random() * (maxMs - minMs));
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

@@ -1,0 +1,197 @@
+import { humanDelay } from '../browser.js';
+
+const SEARCH_URL = 'https://www.rabota.ru/vacancy/?query=%D0%B1%D0%B0%D1%80%D0%B8%D1%81%D1%82%D0%B0&sort=date';
+
+/**
+ * Normalizes a rabota.ru vacancy URL.
+ * @param {string} href
+ * @returns {{ id: string, url: string } | null}
+ */
+function canonicalizeRabotaUrl(href) {
+  try {
+    const parsed = new URL(href, 'https://www.rabota.ru');
+    const match = parsed.pathname.match(/\/vacancy\/(\d+)/);
+    if (!match) return null;
+    const numId = match[1];
+    return {
+      id: `rabota:${numId}`,
+      url: `https://www.rabota.ru/vacancy/${numId}/`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export const rabotaSource = {
+  name: 'rabota',
+
+  /**
+   * Collects recent barista vacancies from rabota.ru.
+   * @param {import('playwright').Page} page
+   * @param {number} limit
+   */
+  async collectList(page, limit) {
+    await page.goto(SEARCH_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await humanDelay(1500, 2800);
+
+    const rawItems = await page.evaluate(() => {
+      const results = [];
+      const cards = document.querySelectorAll(
+        '.vacancy-preview-card, [class*="vacancy-preview-card"], article'
+      );
+
+      for (const card of cards) {
+        const titleLink =
+          card.querySelector('a.vacancy-preview-card__title, h3 a[href*="/vacancy/"], a[href*="/vacancy/"]');
+        if (!titleLink) continue;
+
+        const href = titleLink.getAttribute('href') || '';
+        const title = (titleLink.textContent || '').trim();
+        const companyEl = card.querySelector('.vacancy-preview-card__company-name, [class*="company-name"]');
+        const salaryEl = card.querySelector('.vacancy-preview-card__salary, [class*="salary"]');
+        const locationEl = card.querySelector('.vacancy-preview-location, [class*="location"], [class*="address"]');
+
+        results.push({
+          href,
+          title,
+          company: companyEl ? companyEl.textContent.trim() : '',
+          salary: salaryEl ? salaryEl.textContent.trim() : '',
+          location: locationEl ? locationEl.textContent.trim() : '',
+        });
+      }
+
+      // Fallback if card classes changed
+      if (results.length === 0) {
+        for (const a of document.querySelectorAll('a[href*="/vacancy/"]')) {
+          const href = a.getAttribute('href') || '';
+          const title = (a.textContent || '').trim();
+          if (title.length > 3) {
+            results.push({ href, title, company: '', salary: '', location: '' });
+          }
+        }
+      }
+
+      return results;
+    });
+
+    const seenInPage = new Set();
+    const jobs = [];
+    for (const item of rawItems) {
+      const canon = canonicalizeRabotaUrl(item.href);
+      if (!canon || seenInPage.has(canon.id)) continue;
+      seenInPage.add(canon.id);
+      jobs.push({
+        id: canon.id,
+        source: 'rabota.ru',
+        url: canon.url,
+        title: item.title,
+        company: item.company,
+        salary: item.salary,
+        location: item.location,
+      });
+      if (jobs.length >= limit) break;
+    }
+
+    return jobs;
+  },
+
+  /**
+   * Loads a rabota.ru vacancy page and extracts full details.
+   * @param {import('playwright').Page} page
+   * @param {object} job
+   */
+  async extractDetails(page, job) {
+    await page.goto(job.url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await humanDelay(1200, 2500);
+
+    const details = await page.evaluate(() => {
+      const titleEl = document.querySelector('h1.vacancy-card__title, h1');
+      const companyEl = document.querySelector('.vacancy-company-stats__name, [itemprop="hiringOrganization"]');
+      const salaryEl = document.querySelector('.vacancy-card__salary, [class*="vacancy-card__salary"]');
+      const locationEl = document.querySelector('.vacancy-locations, [itemprop="jobLocation"]');
+      const descEl = document.querySelector('.vacancy-card__description, [itemprop="description"]');
+
+      const bodyText = (document.body?.innerText || '').trim();
+      return {
+        title: titleEl ? titleEl.textContent.trim() : '',
+        company: companyEl ? companyEl.textContent.trim() : '',
+        salary: salaryEl ? salaryEl.textContent.trim() : '',
+        location: locationEl ? locationEl.textContent.trim() : '',
+        description: descEl ? descEl.innerText.trim() : bodyText.slice(0, 4000),
+      };
+    });
+
+    return {
+      ...job,
+      title: details.title || job.title,
+      company: details.company || job.company,
+      salary: details.salary || job.salary,
+      location: details.location || job.location,
+      description: details.description || '',
+    };
+  },
+
+  /**
+   * Attempts to click "Откликнуться" and submit cover letter on rabota.ru.
+   * @param {import('playwright').Page} page
+   * @param {string} coverLetter
+   * @returns {Promise<'applied' | 'already_applied' | 'manual_required' | 'failed'>}
+   */
+  async apply(page, coverLetter) {
+    const alreadyApplied = await page
+      .locator('text=Вы уже откликнулись, text=Отклик отправлен')
+      .first()
+      .isVisible()
+      .catch(() => false);
+    if (alreadyApplied) {
+      return 'already_applied';
+    }
+
+    const applyBtn = page
+      .locator('button:has-text("Откликнуться"), a:has-text("Откликнуться")')
+      .first();
+
+    if (!(await applyBtn.isVisible().catch(() => false))) {
+      return 'manual_required';
+    }
+
+    await applyBtn.click();
+    await humanDelay(1500, 2500);
+
+    if (page.url().includes('/login') || page.url().includes('/auth')) {
+      return 'manual_required';
+    }
+
+    const letterToggle = page.locator('button:has-text("сопроводительное"), label:has-text("сопроводительное")').first();
+    if (await letterToggle.isVisible().catch(() => false)) {
+      await letterToggle.click();
+      await humanDelay(400, 800);
+    }
+
+    const letterInput = page
+      .locator('textarea[name*="letter"], textarea[name*="comment"], [role="dialog"] textarea, textarea')
+      .first();
+
+    if (coverLetter && (await letterInput.isVisible().catch(() => false))) {
+      await letterInput.fill(coverLetter);
+      await humanDelay(500, 1000);
+    }
+
+    const submitBtn = page
+      .locator('[role="dialog"] button[type="submit"], button:has-text("Отправить"), button:has-text("Откликнуться")')
+      .first();
+
+    if (await submitBtn.isVisible().catch(() => false)) {
+      await submitBtn.click();
+      await humanDelay(1500, 2500);
+    }
+
+    const confirmed = await page
+      .locator('text=Отклик отправлен, text=Вы уже откликнулись, text=Резюме отправлено')
+      .first()
+      .isVisible()
+      .catch(() => false);
+
+    return confirmed ? 'applied' : 'manual_required';
+  },
+};
