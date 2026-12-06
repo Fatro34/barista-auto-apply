@@ -1,7 +1,7 @@
 import { humanDelay } from '../browser.js';
 
-// Search strictly by keyword "бариста" in Makhachkala, sorted by date (s=104), without schedule/experience/salary filters.
-const SEARCH_URL = 'https://www.avito.ru/mahachkala/vakansii?q=%D0%B1%D0%B0%D1%80%D0%B8%D1%81%D1%82%D0%B0&s=104';
+const HOME_URL = 'https://www.avito.ru/';
+const MOBILE_HOME_URL = 'https://m.avito.ru/';
 
 /**
  * Normalizes an avito.ru vacancy URL.
@@ -14,6 +14,7 @@ function canonicalizeAvitoUrl(href) {
     const cleanPath = parsed.pathname.replace(/\/+$/, '');
     const idMatch = cleanPath.match(/_(\d+)$/);
     if (!idMatch) return null;
+    // Keep only vacancy-like listings when path contains vakansii/rabota, or accept valid item IDs from vacancy search
     return {
       id: `avito:${idMatch[1]}`,
       url: `https://www.avito.ru${cleanPath}`,
@@ -30,7 +31,7 @@ function canonicalizeAvitoUrl(href) {
 async function isBlocked(page) {
   const title = (await page.title().catch(() => '')).toLowerCase();
   const bodySnippet = await page
-    .evaluate(() => (document.body?.innerText || '').slice(0, 600).toLowerCase())
+    .evaluate(() => (document.body?.innerText || '').slice(0, 700).toLowerCase())
     .catch(() => '');
 
   return (
@@ -38,68 +39,285 @@ async function isBlocked(page) {
     title.includes('проблема с ip') ||
     bodySnippet.includes('доступ ограничен') ||
     bodySnippet.includes('пройдите проверку') ||
+    bodySnippet.includes('подтвердите, что вы не робот') ||
     bodySnippet.includes('captcha')
   );
+}
+
+/**
+ * Performs smooth human-like scrolling down the page.
+ * @param {import('playwright').Page} page
+ */
+async function smoothScroll(page) {
+  await page
+    .evaluate(async () => {
+      const steps = 4;
+      for (let i = 0; i < steps; i++) {
+        window.scrollBy({ top: 320 + Math.floor(Math.random() * 180), behavior: 'smooth' });
+        await new Promise((r) => setTimeout(r, 350 + Math.floor(Math.random() * 300)));
+      }
+    })
+    .catch(() => {});
+}
+
+/**
+ * Recursively extracts vacancy items from intercepted Avito XHR/fetch JSON payloads.
+ * @param {unknown} node
+ * @param {Map<string, object>} foundMap
+ * @param {number} depth
+ */
+function extractJobsFromJson(node, foundMap, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 8) return;
+
+  if (Array.isArray(node)) {
+    for (const entry of node) {
+      extractJobsFromJson(entry, foundMap, depth + 1);
+    }
+    return;
+  }
+
+  const obj = /** @type {Record<string, any>} */ (node);
+  const rawUrl = obj.urlPath || obj.uri || obj.url || '';
+  const rawTitle = obj.title || obj.name || '';
+
+  if (
+    typeof rawUrl === 'string' &&
+    typeof rawTitle === 'string' &&
+    rawTitle.trim().length > 2 &&
+    rawUrl.includes('/vakansii/')
+  ) {
+    const canon = canonicalizeAvitoUrl(rawUrl);
+    if (canon && !foundMap.has(canon.id)) {
+      const salaryText =
+        obj.priceDetailed?.string ||
+        obj.price?.text ||
+        (typeof obj.price === 'string' ? obj.price : '') ||
+        '';
+      const locationText =
+        obj.location?.name ||
+        obj.addressDetailed?.locationName ||
+        obj.geo?.formattedAddress ||
+        (typeof obj.address === 'string' ? obj.address : '') ||
+        '';
+      const apiDesc = typeof obj.description === 'string' ? obj.description.trim() : '';
+
+      foundMap.set(canon.id, {
+        id: canon.id,
+        source: 'avito.ru',
+        url: canon.url,
+        title: rawTitle.trim(),
+        company: obj.seller?.name || obj.companyName || '',
+        salary: String(salaryText).trim(),
+        location: String(locationText).trim(),
+        apiDescription: apiDesc,
+      });
+    }
+  }
+
+  for (const val of Object.values(obj)) {
+    if (val && typeof val === 'object') {
+      extractJobsFromJson(val, foundMap, depth + 1);
+    }
+  }
+}
+
+/**
+ * Types "бариста" into Avito's search input like a real user and submits.
+ * @param {import('playwright').Page} page
+ * @returns {Promise<boolean>}
+ */
+async function performHumanSearch(page) {
+  const triggerSelectors = [
+    '[data-marker="search-bar/button"]',
+    '[data-marker="search-form/suggest"]',
+  ];
+
+  const inputSelectors = [
+    'input[data-marker="search-form/suggest/input"]',
+    'input[data-marker="search-form/suggest"]',
+    'input[placeholder*="Поиск"]',
+    'input[type="search"]',
+    'input[name="q"]',
+  ];
+
+  let input = null;
+  for (const sel of inputSelectors) {
+    const loc = page.locator(sel).first();
+    if (await loc.isVisible().catch(() => false)) {
+      input = loc;
+      break;
+    }
+  }
+
+  if (!input) {
+    for (const trigSel of triggerSelectors) {
+      const trig = page.locator(trigSel).first();
+      if (await trig.isVisible().catch(() => false)) {
+        await trig.click().catch(() => {});
+        await humanDelay(600, 1200);
+        break;
+      }
+    }
+    for (const sel of inputSelectors) {
+      const loc = page.locator(sel).first();
+      if (await loc.isVisible().catch(() => false)) {
+        input = loc;
+        break;
+      }
+    }
+  }
+
+  if (!input) {
+    return false;
+  }
+
+  await input.click();
+  await humanDelay(400, 900);
+  await input.fill('');
+  await input.type('бариста', { delay: 95 });
+  await humanDelay(700, 1400);
+  await input.press('Enter');
+  await page.waitForLoadState('domcontentloaded', { timeout: 30000 }).catch(() => {});
+  await humanDelay(2500, 4200);
+
+  // If Avito defaulted to goods instead of vacancies, click the "Вакансии" category link/tab if visible
+  if (!page.url().includes('/vakansii')) {
+    const vacanciesLink = page
+      .locator('a[href*="/vakansii"]:has-text("Вакансии"), a[href*="/vakansii"]:has-text("Работа"), [data-marker*="category"]:has-text("Вакансии")')
+      .first();
+    if (await vacanciesLink.isVisible().catch(() => false)) {
+      await vacanciesLink.click().catch(() => {});
+      await page.waitForLoadState('domcontentloaded', { timeout: 30000 }).catch(() => {});
+      await humanDelay(2200, 3800);
+    }
+  }
+
+  await smoothScroll(page);
+  await humanDelay(1200, 2200);
+  return true;
 }
 
 export const avitoSource = {
   name: 'avito',
 
   /**
-   * Collects recent barista vacancies in Makhachkala from avito.ru.
+   * Collects recent barista vacancies in Makhachkala from avito.ru using human-like navigation
+   * and XHR/fetch JSON interception.
    * @param {import('playwright').Page} page
    * @param {number} limit
    */
   async collectList(page, limit) {
-    await page.goto(SEARCH_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
-    await humanDelay(2000, 3500);
+    const interceptedJobs = new Map();
 
-    if (await isBlocked(page)) {
-      console.warn('[avito] Anti-bot challenge detected on search page; skipping source for this run.');
-      return [];
-    }
+    const onResponse = async (response) => {
+      try {
+        const url = response.url();
+        if (!url.includes('avito.ru')) return;
+        const ct = (response.headers()['content-type'] || '').toLowerCase();
+        if (!ct.includes('application/json')) return;
+        if (response.status() !== 200) return;
 
-    const rawItems = await page.evaluate(() => {
-      const results = [];
-      const cards = document.querySelectorAll('[data-marker="item"]');
-      for (const card of cards) {
-        const titleLink = card.querySelector('a[data-marker="item-title"]');
-        if (!titleLink) continue;
+        const payload = await response.json().catch(() => null);
+        if (payload) {
+          extractJobsFromJson(payload, interceptedJobs);
+        }
+      } catch {
+        // Ignore non-JSON or aborted responses
+      }
+    };
 
-        const href = titleLink.getAttribute('href') || '';
-        const title = (titleLink.textContent || '').trim();
-        const priceEl = card.querySelector('[data-marker="item-price"]');
-        const locationEl = card.querySelector('[data-marker="item-address"], [class*="geo-root"]');
+    page.on('response', onResponse);
 
-        results.push({
-          href,
-          title,
-          salary: priceEl ? priceEl.textContent.trim() : '',
-          location: locationEl ? locationEl.textContent.trim() : '',
+    try {
+      await page.goto(HOME_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await humanDelay(3000, 5000);
+      await smoothScroll(page);
+
+      if (await isBlocked(page)) {
+        console.warn('[avito] Anti-bot challenge on desktop homepage; trying mobile version...');
+        await page.goto(MOBILE_HOME_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        await humanDelay(3000, 5000);
+        await smoothScroll(page);
+
+        if (await isBlocked(page)) {
+          console.warn('[avito] Anti-bot challenge detected on both desktop and mobile; skipping source for this run.');
+          return [];
+        }
+      }
+
+      const searched = await performHumanSearch(page);
+      if (!searched || (await isBlocked(page))) {
+        if (await isBlocked(page)) {
+          console.warn('[avito] Anti-bot challenge detected after search; skipping source for this run.');
+          return [];
+        }
+      }
+
+      // Extract from DOM (both desktop and mobile markup)
+      const domItems = await page.evaluate(() => {
+        const results = [];
+        const cards = document.querySelectorAll('[data-marker="item"]');
+        for (const card of cards) {
+          const titleLink =
+            card.querySelector('a[data-marker="item-title"]') ||
+            card.querySelector('a[href*="/vakansii/"]');
+          if (!titleLink) continue;
+
+          const href = titleLink.getAttribute('href') || '';
+          const title = (titleLink.textContent || '').trim();
+          const priceEl = card.querySelector('[data-marker="item-price"]');
+          const locationEl = card.querySelector('[data-marker="item-address"], [class*="geo-root"]');
+
+          results.push({
+            href,
+            title,
+            salary: priceEl ? priceEl.textContent.trim() : '',
+            location: locationEl ? locationEl.textContent.trim() : '',
+          });
+        }
+
+        // Fallback link scan if item cards use alternative markers on mobile
+        if (results.length === 0) {
+          for (const a of document.querySelectorAll('a[href*="/vakansii/"]')) {
+            const href = a.getAttribute('href') || '';
+            const title = (a.textContent || '').trim();
+            if (title.length > 3 && /_\d+$/.test(href.split('?')[0])) {
+              results.push({ href, title, salary: '', location: '' });
+            }
+          }
+        }
+        return results;
+      });
+
+      const merged = new Map();
+
+      for (const item of domItems) {
+        if (!item.href.includes('/vakansii/')) continue;
+        const canon = canonicalizeAvitoUrl(item.href);
+        if (!canon || merged.has(canon.id)) continue;
+        const apiMatch = interceptedJobs.get(canon.id);
+        merged.set(canon.id, {
+          id: canon.id,
+          source: 'avito.ru',
+          url: canon.url,
+          title: item.title || apiMatch?.title || '',
+          company: apiMatch?.company || '',
+          salary: item.salary || apiMatch?.salary || '',
+          location: item.location || apiMatch?.location || '',
+          apiDescription: apiMatch?.apiDescription || '',
         });
       }
-      return results;
-    });
 
-    const seenInPage = new Set();
-    const jobs = [];
-    for (const item of rawItems) {
-      const canon = canonicalizeAvitoUrl(item.href);
-      if (!canon || seenInPage.has(canon.id)) continue;
-      seenInPage.add(canon.id);
-      jobs.push({
-        id: canon.id,
-        source: 'avito.ru',
-        url: canon.url,
-        title: item.title,
-        company: '',
-        salary: item.salary,
-        location: item.location,
-      });
-      if (jobs.length >= limit) break;
+      for (const [id, apiJob] of interceptedJobs.entries()) {
+        if (!merged.has(id)) {
+          merged.set(id, apiJob);
+        }
+      }
+
+      return Array.from(merged.values()).slice(0, limit);
+    } finally {
+      page.off('response', onResponse);
     }
-
-    return jobs;
   },
 
   /**
@@ -109,9 +327,18 @@ export const avitoSource = {
    */
   async extractDetails(page, job) {
     await page.goto(job.url, { waitUntil: 'domcontentloaded', timeout: 45000 });
-    await humanDelay(1800, 3200);
+    await humanDelay(2000, 3600);
+    await smoothScroll(page);
 
     if (await isBlocked(page)) {
+      if (job.apiDescription && job.apiDescription.length >= 30) {
+        return {
+          ...job,
+          description: [job.location ? `Адрес: ${job.location}` : '', job.apiDescription]
+            .filter(Boolean)
+            .join('\n\n'),
+        };
+      }
       throw new Error('avito_antibot_blocked');
     }
 
@@ -154,7 +381,7 @@ export const avitoSource = {
       company: details.company || job.company,
       salary: details.salary || job.salary,
       location: details.location || job.location,
-      description: details.description || '',
+      description: details.description || job.apiDescription || '',
     };
   },
 

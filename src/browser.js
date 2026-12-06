@@ -3,8 +3,16 @@ import StealthPlugin from 'puppeteer-extra-plugin-stealth';
 
 chromium.use(StealthPlugin());
 
-const DEFAULT_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+/**
+ * Builds a desktop Chrome User-Agent matching the launched Playwright Chromium major version.
+ * @param {import('playwright').Browser} browser
+ * @returns {string}
+ */
+function buildMatchedUserAgent(browser) {
+  const version = typeof browser?.version === 'function' ? String(browser.version() || '') : '';
+  const major = version.split('.')[0] || '134';
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
 
 /**
  * Normalizes exported browser cookies (EditThisCookie / Cookie-Editor / Playwright)
@@ -87,6 +95,7 @@ export async function launchProxyBrowser(proxy) {
       '--disable-blink-features=AutomationControlled',
       '--disable-webrtc-encryption',
       '--enforce-webrtc-ip-permission-check',
+      '--webrtc-ip-handling-policy=disable_non_proxied_udp',
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
     ],
   });
@@ -98,14 +107,29 @@ export async function launchProxyBrowser(proxy) {
  * @param {Array<object>} cookies
  */
 export async function createStealthContext(browser, cookies = []) {
+  const userAgent = buildMatchedUserAgent(browser);
   const context = await browser.newContext({
     locale: 'ru-RU',
     timezoneId: 'Europe/Moscow',
     viewport: { width: 1366, height: 768 },
-    userAgent: DEFAULT_USER_AGENT,
+    deviceScaleFactor: 1,
+    hasTouch: false,
+    userAgent,
     extraHTTPHeaders: {
       'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
     },
+  });
+
+  // Prevent WebRTC IP leaks and align JS navigator.language/languages with ru-RU locale
+  await context.addInitScript(() => {
+    try {
+      Object.defineProperty(window, 'RTCPeerConnection', { value: undefined, configurable: true });
+      Object.defineProperty(window, 'webkitRTCPeerConnection', { value: undefined, configurable: true });
+      Object.defineProperty(navigator, 'language', { get: () => 'ru-RU', configurable: true });
+      Object.defineProperty(navigator, 'languages', { get: () => ['ru-RU', 'ru', 'en-US', 'en'], configurable: true });
+    } catch {
+      // Ignore if non-configurable
+    }
   });
 
   const cleanCookies = normalizeCookies(cookies);
