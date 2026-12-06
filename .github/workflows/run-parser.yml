@@ -32,25 +32,28 @@ jobs:
       - name: Mask sensitive proxy components
         env:
           PROXY_URL: ${{ secrets.PROXY_URL }}
+          AVITO_PROXY_URL: ${{ secrets.AVITO_PROXY_URL }}
         run: |
           node -e '
-            const raw = process.env.PROXY_URL || "";
-            if (!raw) process.exit(0);
-            try {
-              const u = new URL(raw);
-              const parts = [
-                raw,
-                u.hostname,
-                u.port,
-                u.username ? decodeURIComponent(u.username) : "",
-                u.password ? decodeURIComponent(u.password) : ""
-              ];
-              for (const val of parts) {
-                if (val && val.length >= 2) {
-                  console.log("::add-mask::" + val);
+            const urls = [process.env.PROXY_URL || "", process.env.AVITO_PROXY_URL || ""];
+            for (const raw of urls) {
+              if (!raw) continue;
+              try {
+                const u = new URL(raw);
+                const parts = [
+                  raw,
+                  u.hostname,
+                  u.port,
+                  u.username ? decodeURIComponent(u.username) : "",
+                  u.password ? decodeURIComponent(u.password) : ""
+                ];
+                for (const val of parts) {
+                  if (val && val.length >= 2) {
+                    console.log("::add-mask::" + val);
+                  }
                 }
-              }
-            } catch {}
+              } catch {}
+            }
           '
 
       - name: Restore seen jobs cache
@@ -76,6 +79,7 @@ jobs:
       - name: Run barista parser and auto-apply
         env:
           PROXY_URL: ${{ secrets.PROXY_URL }}
+          AVITO_PROXY_URL: ${{ secrets.AVITO_PROXY_URL }}
           COOKIES_HH: ${{ secrets.COOKIES_HH }}
           COOKIES_AVITO: ${{ secrets.COOKIES_AVITO }}
           COOKIES_RABOTA: ${{ secrets.COOKIES_RABOTA }}

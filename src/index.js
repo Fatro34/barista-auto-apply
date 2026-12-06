@@ -11,7 +11,12 @@ const SOURCES = [hhSource, avitoSource, rabotaSource];
 
 async function processSource(browser, sourceAdapter, cookies, store, config) {
   const stats = { checked: 0, matched: 0, applied: 0, skippedSeen: 0, errors: 0 };
-  const context = await createStealthContext(browser, cookies);
+  const proxyOverride =
+    typeof sourceAdapter.selectProxy === 'function' ? sourceAdapter.selectProxy(config) : null;
+  if (proxyOverride) {
+    console.log(`[${sourceAdapter.name}] Routing traffic via dedicated source proxy.`);
+  }
+  const context = await createStealthContext(browser, cookies, proxyOverride);
 
   try {
     const page = await context.newPage();

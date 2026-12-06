@@ -102,13 +102,14 @@ export async function launchProxyBrowser(proxy) {
 }
 
 /**
- * Creates a localized RU browser context with optional session cookies.
+ * Creates a localized RU browser context with optional session cookies and per-context proxy override.
  * @param {import('playwright').Browser} browser
  * @param {Array<object>} cookies
+ * @param {{ server: string, username?: string, password?: string } | null} [proxyOverride]
  */
-export async function createStealthContext(browser, cookies = []) {
+export async function createStealthContext(browser, cookies = [], proxyOverride = null) {
   const userAgent = buildMatchedUserAgent(browser);
-  const context = await browser.newContext({
+  const contextOptions = {
     locale: 'ru-RU',
     timezoneId: 'Europe/Moscow',
     viewport: { width: 1366, height: 768 },
@@ -118,7 +119,13 @@ export async function createStealthContext(browser, cookies = []) {
     extraHTTPHeaders: {
       'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7',
     },
-  });
+  };
+
+  if (proxyOverride && proxyOverride.server) {
+    contextOptions.proxy = proxyOverride;
+  }
+
+  const context = await browser.newContext(contextOptions);
 
   // Prevent WebRTC IP leaks and align JS navigator.language/languages with ru-RU locale
   await context.addInitScript(() => {

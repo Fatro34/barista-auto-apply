@@ -13,6 +13,7 @@ export function redactSecrets(input) {
   let out = String(input ?? '');
   const secretKeys = [
     'PROXY_URL',
+    'AVITO_PROXY_URL',
     'LLM_API_KEY',
     'TG_BOT_TOKEN',
     'TG_CHAT_ID',
@@ -121,6 +122,8 @@ function loadCriteria() {
  */
 export function loadConfig() {
   const proxy = parseProxyConfig(process.env.PROXY_URL);
+  const rawAvitoProxy = (process.env.AVITO_PROXY_URL || '').trim();
+  const avitoProxy = rawAvitoProxy ? parseProxyConfig(rawAvitoProxy) : null;
   const criteria = loadCriteria();
 
   const maxJobsRaw = Number.parseInt(process.env.MAX_JOBS_PER_SOURCE || '12', 10);
@@ -130,6 +133,7 @@ export function loadConfig() {
 
   return {
     proxy,
+    avitoProxy,
     criteria,
     maxJobsPerSource,
     dryRun,

@@ -202,6 +202,14 @@ export const avitoSource = {
   name: 'avito',
 
   /**
+   * Uses dedicated residential AVITO_PROXY_URL when configured, otherwise falls back to default proxy.
+   * @param {object} config
+   */
+  selectProxy(config) {
+    return config?.avitoProxy || null;
+  },
+
+  /**
    * Collects recent barista vacancies in Makhachkala from avito.ru using human-like navigation
    * and XHR/fetch JSON interception.
    * @param {import('playwright').Page} page
@@ -230,7 +238,23 @@ export const avitoSource = {
     page.on('response', onResponse);
 
     try {
-      await page.goto(HOME_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      let homeRes;
+      try {
+        homeRes = await page.goto(HOME_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      } catch (navErr) {
+        const msg = String(navErr?.message || '');
+        if (/ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY_CONNECTION_FAILED|502|Timeout/i.test(msg)) {
+          console.warn('[avito] Residential proxy tunnel is unreachable or offline; skipping Avito for this run.');
+          return [];
+        }
+        throw navErr;
+      }
+
+      if (homeRes && homeRes.status() >= 502) {
+        console.warn(`[avito] Upstream proxy returned HTTP ${homeRes.status()} (tunnel offline); skipping Avito for this run.`);
+        return [];
+      }
+
       await humanDelay(3000, 5000);
       await smoothScroll(page);
 
